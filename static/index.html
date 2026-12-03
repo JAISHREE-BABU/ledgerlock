@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LedgerLock</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+</head>
+<body class="bg-slate-100 text-slate-800">
+  <header class="bg-slate-900 text-white px-6 py-4">
+    <h1 class="text-xl font-bold">LedgerLock</h1>
+    <p class="text-sm text-slate-300">Automated banking transaction reconciliation</p>
+  </header>
+
+  <main class="max-w-7xl mx-auto p-6 space-y-6">
+    <div id="message" class="hidden rounded px-4 py-3 text-sm"></div>
+
+    <!-- 1. Upload -->
+    <section class="bg-white rounded shadow p-5">
+      <h2 class="font-semibold mb-3">1. Upload files</h2>
+      <div class="grid md:grid-cols-2 gap-4">
+        <label class="block text-sm">Bank CSV
+          <input id="bankFile" type="file" accept=".csv" class="block mt-1 w-full text-sm">
+        </label>
+        <label class="block text-sm">Gateway CSV
+          <input id="gatewayFile" type="file" accept=".csv" class="block mt-1 w-full text-sm">
+        </label>
+      </div>
+      <button id="uploadBtn" class="mt-4 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded text-sm">Upload</button>
+      <span id="uploadInfo" class="ml-3 text-sm text-slate-500"></span>
+    </section>
+
+    <!-- 2. Reconcile -->
+    <section class="bg-white rounded shadow p-5">
+      <h2 class="font-semibold mb-3">2. Reconcile</h2>
+      <button id="reconcileBtn" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded text-sm">Run reconciliation</button>
+      <div id="summary" class="mt-4 grid grid-cols-2 md:grid-cols-6 gap-3"></div>
+    </section>
+
+    <!-- 3. Results -->
+    <section class="bg-white rounded shadow p-5">
+      <div class="flex flex-wrap items-center gap-3 mb-3">
+        <h2 class="font-semibold">3. Results</h2>
+        <select id="statusFilter" class="border rounded px-2 py-1 text-sm">
+          <option value="">All statuses</option>
+          <option>MATCHED</option>
+          <option>FUZZY_MATCHED</option>
+          <option>AMOUNT_MISMATCH</option>
+          <option>DUPLICATE</option>
+          <option>MISSING_IN_BANK</option>
+          <option>MISSING_IN_GATEWAY</option>
+        </select>
+        <select id="resolvedFilter" class="border rounded px-2 py-1 text-sm">
+          <option value="">Resolved + open</option>
+          <option value="false">Open only</option>
+          <option value="true">Resolved only</option>
+        </select>
+        <label class="text-sm ml-auto">Your name
+          <input id="actor" value="analyst" maxlength="64" class="border rounded px-2 py-1 ml-1 w-32">
+        </label>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="min-w-full text-sm">
+          <thead class="bg-slate-50 text-left text-slate-600">
+            <tr>
+              <th class="p-2">ID</th><th class="p-2">Status</th>
+              <th class="p-2">Bank</th><th class="p-2">Gateway</th>
+              <th class="p-2">Reason</th><th class="p-2">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="resultsBody"></tbody>
+        </table>
+      </div>
+      <div class="flex items-center gap-3 mt-3 text-sm">
+        <button id="prevBtn" class="border rounded px-3 py-1">Previous</button>
+        <button id="nextBtn" class="border rounded px-3 py-1">Next</button>
+        <span id="pageInfo" class="text-slate-500"></span>
+      </div>
+    </section>
+
+    <!-- 4. Audit -->
+    <section class="bg-white rounded shadow p-5">
+      <div class="flex items-center gap-3 mb-3">
+        <h2 id="auditTitle" class="font-semibold">4. Audit trail</h2>
+        <button id="auditAllBtn" class="border rounded px-3 py-1 text-sm">Show latest changes</button>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="min-w-full text-sm">
+          <thead class="bg-slate-50 text-left text-slate-600">
+            <tr>
+              <th class="p-2">When</th><th class="p-2">Result</th><th class="p-2">Action</th>
+              <th class="p-2">Who</th><th class="p-2">Old</th><th class="p-2">New</th>
+            </tr>
+          </thead>
+          <tbody id="auditBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const PAGE_SIZE = 20;
+    let offset = 0;
+    let total = 0;
+
+    const STATUS_COLORS = {
+      MATCHED: "bg-green-100 text-green-800",
+      FUZZY_MATCHED: "bg-teal-100 text-teal-800",
+      AMOUNT_MISMATCH: "bg-orange-100 text-orange-800",
+      DUPLICATE: "bg-purple-100 text-purple-800",
+      MISSING_IN_BANK: "bg-red-100 text-red-800",
+      MISSING_IN_GATEWAY: "bg-red-100 text-red-800",
+    };
+    const STATUSES = Object.keys(STATUS_COLORS);
+
+    const $ = (id) => document.getElementById(id);
+
+    // Build an element. Text always goes in with textContent (safe).
+    function el(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined && text !== null) e.textContent = text;
+      return e;
+    }
+
+    function showMsg(text, ok) {
+      const box = $("message");
+      box.textContent = text;
+      box.className = "rounded px-4 py-3 text-sm " +
+        (ok ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800");
+    }
+
+    async function api(path, options) {
+      const res = await fetch(path, options);
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* no JSON body */ }
+      if (!res.ok) {
+        let msg = data && data.detail;
+        if (Array.isArray(msg)) msg = msg.map((m) => m.msg).join("; ");
+        throw new Error(msg || res.statusText);
+      }
+      return data;
+    }
+
+    function renderSummary(summary) {
+      const box = $("summary");
+      box.replaceChildren();
+      for (const status of STATUSES) {
+        const card = el("div", "rounded p-3 " + STATUS_COLORS[status]);
+        card.append(el("div", "text-2xl font-bold", summary[status] || 0));
+        card.append(el("div", "text-xs", status));
+        box.append(card);
+      }
+    }
+
+    function cell(row, text, cls) {
+      const td = el("td", "p-2 " + (cls || ""));
+      if (text !== undefined) td.textContent = text;
+      row.append(td);
+      return td;
+    }
+
+    function txnText(ref, amount, date) {
+      return ref ? `${ref} | ${amount} | ${date}` : "-";
+    }
+
+    function actionButton(label, onClick) {
+      const b = el("button", "border rounded px-2 py-1 mr-1 text-xs hover:bg-slate-100", label);
+      b.addEventListener("click", onClick);
+      return b;
+    }
+
+    function renderResults(page) {
+      total = page.total;
+      const body = $("resultsBody");
+      body.replaceChildren();
+      for (const r of page.items) {
+        const tr = el("tr", "border-t " + (r.resolved ? "opacity-60" : ""));
+        cell(tr, r.id);
+        const st = cell(tr);
+        st.append(el("span", "px-2 py-1 rounded text-xs " + (STATUS_COLORS[r.status] || ""), r.status));
+        if (r.resolved) st.append(el("span", "ml-2 text-xs text-green-700", "resolved"));
+        cell(tr, txnText(r.bank_reference, r.bank_amount, r.bank_date), "whitespace-nowrap");
+        cell(tr, txnText(r.gateway_reference, r.gateway_amount, r.gateway_date), "whitespace-nowrap");
+        cell(tr, r.reason, "max-w-xs text-xs text-slate-600");
+        const actions = cell(tr);
+        actions.append(
+          actionButton(r.resolved ? "Reopen" : "Resolve", () =>
+            patchResult(r.id, { resolved: !r.resolved })
+          ),
+          actionButton("Change status", () => changeStatus(r)),
+          actionButton("History", () => loadAudit(r.id))
+        );
+        body.append(tr);
+      }
+      if (page.items.length === 0) {
+        const tr = el("tr");
+        const td = el("td", "p-4 text-slate-500", "No results. Upload files and run reconciliation.");
+        td.colSpan = 6;
+        tr.append(td);
+        body.append(tr);
+      }
+      const from = total === 0 ? 0 : offset + 1;
+      $("pageInfo").textContent = `${from}-${Math.min(offset + PAGE_SIZE, total)} of ${total}`;
+      $("prevBtn").disabled = offset === 0;
+      $("nextBtn").disabled = offset + PAGE_SIZE >= total;
+    }
+
+    async function loadResults() {
+      const params = new URLSearchParams({ limit: PAGE_SIZE, offset });
+      if ($("statusFilter").value) params.set("status", $("statusFilter").value);
+      if ($("resolvedFilter").value) params.set("resolved", $("resolvedFilter").value);
+      try {
+        renderResults(await api("/results?" + params));
+      } catch (e) {
+        showMsg("Could not load results: " + e.message, false);
+      }
+    }
+
+    async function patchResult(id, payload) {
+      try {
+        await api("/results/" + id, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, actor: $("actor").value.trim() || "analyst" }),
+        });
+        showMsg("Result " + id + " updated.", true);
+        await loadResults();
+        await loadAudit(id);
+      } catch (e) {
+        showMsg("Update failed: " + e.message, false);
+      }
+    }
+
+    function changeStatus(r) {
+      const status = prompt("New status. Choose one:\n" + STATUSES.join("\n"), r.status);
+      if (status === null) return;
+      const clean = status.trim().toUpperCase();
+      if (!STATUSES.includes(clean)) {
+        showMsg("Not a valid status: " + status, false);
+        return;
+      }
+      const note = prompt("Why are you changing it? (required)");
+      if (note === null) return;
+      patchResult(r.id, { status: clean, note });
+    }
+
+    async function loadAudit(resultId) {
+      const params = new URLSearchParams({ limit: 50 });
+      if (resultId) params.set("result_id", resultId);
+      $("auditTitle").textContent = resultId
+        ? "4. Audit trail for result " + resultId
+        : "4. Audit trail (latest changes)";
+      try {
+        const page = await api("/audit?" + params);
+        const body = $("auditBody");
+        body.replaceChildren();
+        for (const a of page.items) {
+          const tr = el("tr", "border-t");
+          cell(tr, new Date(a.created_at).toLocaleString(), "whitespace-nowrap");
+          cell(tr, a.result_id);
+          cell(tr, a.action);
+          cell(tr, a.actor);
+          cell(tr, a.old_value ? JSON.stringify(a.old_value) : "-", "text-xs");
+          cell(tr, a.new_value ? JSON.stringify(a.new_value) : "-", "text-xs");
+          body.append(tr);
+        }
+        if (page.items.length === 0) {
+          const tr = el("tr");
+          const td = el("td", "p-4 text-slate-500", "No audit entries yet.");
+          td.colSpan = 6;
+          tr.append(td);
+          body.append(tr);
+        }
+      } catch (e) {
+        showMsg("Could not load audit log: " + e.message, false);
+      }
+    }
+
+    $("uploadBtn").addEventListener("click", async () => {
+      const bank = $("bankFile").files[0];
+      const gateway = $("gatewayFile").files[0];
+      if (!bank || !gateway) {
+        showMsg("Choose both a bank CSV and a gateway CSV.", false);
+        return;
+      }
+      const form = new FormData();
+      form.append("bank_file", bank);
+      form.append("gateway_file", gateway);
+      try {
+        const data = await api("/upload", { method: "POST", body: form });
+        $("uploadInfo").textContent = `Batch ${data.batch_id.slice(0, 8)}... (${data.bank_rows} bank, ${data.gateway_rows} gateway rows)`;
+        showMsg("Upload complete. Now run reconciliation.", true);
+      } catch (e) {
+        showMsg("Upload failed: " + e.message, false);
+      }
+    });
+
+    $("reconcileBtn").addEventListener("click", async () => {
+      try {
+        const data = await api("/reconcile", { method: "POST" });
+        renderSummary(data.summary);
+        showMsg(`Reconciliation done: ${data.total} findings.`, true);
+        offset = 0;
+        await loadResults();
+      } catch (e) {
+        showMsg("Reconcile failed: " + e.message, false);
+      }
+    });
+
+    $("statusFilter").addEventListener("change", () => { offset = 0; loadResults(); });
+    $("resolvedFilter").addEventListener("change", () => { offset = 0; loadResults(); });
+    $("prevBtn").addEventListener("click", () => { offset = Math.max(0, offset - PAGE_SIZE); loadResults(); });
+    $("nextBtn").addEventListener("click", () => { offset += PAGE_SIZE; loadResults(); });
+    $("auditAllBtn").addEventListener("click", () => loadAudit(null));
+
+    renderSummary({});
+    loadResults();
+    loadAudit(null);
+  </script>
+</body>
+</html>
