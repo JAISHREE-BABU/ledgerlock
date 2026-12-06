@@ -5,3 +5,4 @@ psycopg2-binary==2.9.10
 pydantic-settings==2.6.1
 alembic==1.14.0
 python-multipart==0.0.20
+prometheus-client==0.21.1

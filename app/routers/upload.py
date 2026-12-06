@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.metrics import ROWS_UPLOADED, UPLOADS
 from app.models import BankTransaction, GatewayTransaction
 from app.schemas import UploadResponse
 from app.services.csv_parser import CSVParseError, parse_bank_csv, parse_gateway_csv
@@ -28,19 +29,26 @@ def upload_files(
     gateway_file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    bank_raw = _read_limited(bank_file)
-    gateway_raw = _read_limited(gateway_file)
-
     try:
+        bank_raw = _read_limited(bank_file)
+        gateway_raw = _read_limited(gateway_file)
         bank_rows = parse_bank_csv(bank_raw)
         gateway_rows = parse_gateway_csv(gateway_raw)
+    except HTTPException:
+        UPLOADS.labels(outcome="rejected").inc()
+        raise
     except CSVParseError as exc:
+        UPLOADS.labels(outcome="rejected").inc()
         raise HTTPException(status_code=422, detail=str(exc))
 
     batch_id = str(uuid.uuid4())
     db.add_all(BankTransaction(batch_id=batch_id, **r) for r in bank_rows)
     db.add_all(GatewayTransaction(batch_id=batch_id, **r) for r in gateway_rows)
     db.commit()  # one commit: both files are saved, or neither
+
+    UPLOADS.labels(outcome="success").inc()
+    ROWS_UPLOADED.labels(source="bank").inc(len(bank_rows))
+    ROWS_UPLOADED.labels(source="gateway").inc(len(gateway_rows))
 
     return UploadResponse(
         batch_id=batch_id,

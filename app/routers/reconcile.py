@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.metrics import FINDINGS, RECONCILE_RUNS, RECONCILE_SECONDS
 from app.models import BankTransaction, GatewayTransaction, ReconciliationResult
 from app.schemas import ReconcileResponse
 from app.services.matcher import Txn, reconcile
@@ -44,7 +45,8 @@ def run_reconcile(
     if not bank and not gateway:
         raise HTTPException(status_code=404, detail="Batch not found")
 
-    drafts = reconcile(bank, gateway)
+    with RECONCILE_SECONDS.time():
+        drafts = reconcile(bank, gateway)
 
     run_id = str(uuid.uuid4())
     db.add_all(
@@ -59,9 +61,14 @@ def run_reconcile(
     )
     db.commit()
 
+    summary = Counter(d.status for d in drafts)
+    RECONCILE_RUNS.inc()
+    for status, n in summary.items():
+        FINDINGS.labels(status=status).inc(n)
+
     return ReconcileResponse(
         run_id=run_id,
         batch_id=batch_id,
         total=len(drafts),
-        summary=dict(Counter(d.status for d in drafts)),
+        summary=dict(summary),
     )

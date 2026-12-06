@@ -6,6 +6,7 @@ from app.database import get_db
 from app.models import BankTransaction, GatewayTransaction, ReconciliationResult
 from app.schemas import ResultOut, ResultsPage, ResultUpdate, Status
 from app.services.audit import write_audit
+from app.metrics import CORRECTIONS
 
 router = APIRouter(tags=["results"])
 
@@ -126,6 +127,7 @@ def update_result(
             action = "NOTE_ADDED"
         write_audit(db, result.id, action, old or None, new, body.actor)
         db.commit()
+        CORRECTIONS.labels(action=action).inc()
 
     res, bank, gw = db.execute(
         _base_query().where(ReconciliationResult.id == result_id)
