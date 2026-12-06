@@ -16,5 +16,22 @@ services:
       timeout: 3s
       retries: 10
 
+  app:
+    build: .
+    image: ledgerlock:local
+    container_name: ledgerlock-app
+    profiles: ["app"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    ports:
+      - "8080:8000"
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+
 volumes:
   pgdata:
