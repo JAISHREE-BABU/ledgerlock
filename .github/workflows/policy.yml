@@ -1,0 +1,27 @@
+name: Policy checks
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: policy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CONFTEST_IMAGE: openpolicyagent/conftest:v0.67.0
+
+jobs:
+  conftest:
+    name: Policy (OPA / Conftest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the real files
+        run: bash scripts/policy_check.sh
+      - name: Self-test (bad files must be rejected)
+        run: bash scripts/policy_selftest.sh

@@ -31,6 +31,7 @@ jobs:
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
             --exit-code 1 \
+            --skip-dirs policy/testdata \
             .
       - name: Save the full report
         if: always()
@@ -38,7 +39,9 @@ jobs:
           docker run --rm -v "$PWD":/work -w /work "$TRIVY_IMAGE" fs \
             --scanners vuln,secret,misconfig \
             --format json --output trivy-fs.json \
-            --exit-code 0 .
+            --exit-code 0 \
+            --skip-dirs policy/testdata \
+            .
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
