@@ -1,0 +1,3 @@
+# Accepted risks. One CVE ID per line, with a comment saying why.
+# Example (do not add unless it is true for this project):
+# CVE-2024-12345   # only reachable through a feature LedgerLock does not use

@@ -224,3 +224,5 @@ __marimo__/
 
 data/*.csv
 bandit-report.json
+trivy-*.json
+image.tar

@@ -1,0 +1,80 @@
+name: Security scans
+
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"   # every Monday, 03:00 UTC: catches newly published CVEs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned to a known-safe Trivy release. Do not use 0.69.4, 0.69.5 or 0.69.6.
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3
+
+jobs:
+  trivy-fs:
+    name: Trivy (repository files)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan files (fails on HIGH or CRITICAL with a fix)
+        run: |
+          docker run --rm -v "$PWD":/work -w /work "$TRIVY_IMAGE" fs \
+            --scanners vuln,secret,misconfig \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            .
+      - name: Save the full report
+        if: always()
+        run: |
+          docker run --rm -v "$PWD":/work -w /work "$TRIVY_IMAGE" fs \
+            --scanners vuln,secret,misconfig \
+            --format json --output trivy-fs.json \
+            --exit-code 0 .
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-report
+          path: trivy-fs.json
+
+  trivy-image:
+    name: Trivy (Docker image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t ledgerlock:scan .
+      - name: Save the image to a file
+        run: docker save ledgerlock:scan -o image.tar
+      - name: Scan the image (fails on HIGH or CRITICAL with a fix)
+        run: |
+          docker run --rm -v "$PWD":/work -w /work "$TRIVY_IMAGE" image \
+            --input /work/image.tar \
+            --scanners vuln,secret \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1
+      - name: Save the full report
+        if: always()
+        run: |
+          docker run --rm -v "$PWD":/work -w /work "$TRIVY_IMAGE" image \
+            --input /work/image.tar \
+            --scanners vuln,secret \
+            --format json --output trivy-image.json \
+            --exit-code 0
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-report
+          path: trivy-image.json
